@@ -13,7 +13,8 @@ from pypdf import PdfReader
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"} | IMAGE_EXTENSIONS
 
 # A page with less text than this is assumed to be a scanned image and sent to OCR.
 OCR_MIN_CHARS = 20
@@ -35,7 +36,7 @@ class ParsedDocument:
     pages: list[str]  # text per page (page 1 = index 0)
 
 
-def _clean(text: str) -> str:
+def clean_text(text: str) -> str:
     text = text.replace("\x00", " ")
     text = re.sub(r"-\n(?=\w)", "", text)  # join words hyphenated across lines
     text = re.sub(r"[ \t]+", " ", text)
@@ -49,18 +50,9 @@ def _join_pdf_lines(text: str) -> str:
     return re.sub(r"(?<![.:!?\n])\n(?!\n|\d+[.)]\s)", " ", text)
 
 
-def _ocr_page(pdf_bytes: bytes, page_index: int) -> str:
-    """Rasterise one PDF page and OCR it. Returns "" if OCR isn't available or fails,
-    so a missing Tesseract install degrades to the old "no text found" behaviour
-    instead of crashing the upload."""
-    try:
-        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-            pix = doc[page_index].get_pixmap(matrix=pymupdf.Matrix(2, 2))  # 2x zoom helps OCR accuracy
-            image = Image.open(io.BytesIO(pix.tobytes("png")))
-    except Exception:
-        log.warning("Could not rasterise page %d for OCR", page_index + 1, exc_info=True)
-        return ""
-
+def _ocr_image(image: Image.Image) -> str:
+    """OCR a single image. Returns "" if OCR isn't available or fails, so a missing
+    Tesseract install degrades to the old "no text found" behaviour instead of crashing."""
     for lang in OCR_LANGUAGES:
         try:
             return pytesseract.image_to_string(image, lang=lang)
@@ -70,6 +62,18 @@ def _ocr_page(pdf_bytes: bytes, page_index: int) -> str:
             log.warning("Tesseract is not available; skipping OCR", exc_info=True)
             break
     return ""
+
+
+def _ocr_page(pdf_bytes: bytes, page_index: int) -> str:
+    """Rasterise one PDF page and OCR it."""
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            pix = doc[page_index].get_pixmap(matrix=pymupdf.Matrix(2, 2))  # 2x zoom helps OCR accuracy
+            image = Image.open(io.BytesIO(pix.tobytes("png")))
+    except Exception:
+        log.warning("Could not rasterise page %d for OCR", page_index + 1, exc_info=True)
+        return ""
+    return _ocr_image(image)
 
 
 def parse_file(filename: str, data: bytes) -> ParsedDocument:
@@ -83,16 +87,23 @@ def parse_file(filename: str, data: bytes) -> ParsedDocument:
         reader = PdfReader(io.BytesIO(data))
         pages = []
         for i, p in enumerate(reader.pages):
-            text = _clean(p.extract_text() or "")
+            text = clean_text(p.extract_text() or "")
             if len(text) < OCR_MIN_CHARS:
-                text = _clean(_ocr_page(data, i)) or text
+                text = clean_text(_ocr_page(data, i)) or text
             pages.append(_join_pdf_lines(text))
     elif ext == ".docx":
         doc = DocxDocument(io.BytesIO(data))
         text = "\n".join(p.text for p in doc.paragraphs)
-        pages = [_clean(text)]
+        pages = [clean_text(text)]
+    elif ext in IMAGE_EXTENSIONS:
+        try:
+            image = Image.open(io.BytesIO(data))
+            image.load()
+        except Exception as e:
+            raise UnsupportedFileError(f"Could not read '{filename}' as an image: {e}") from e
+        pages = [clean_text(_ocr_image(image))]
     else:
-        pages = [_clean(data.decode("utf-8", errors="replace"))]
+        pages = [clean_text(data.decode("utf-8", errors="replace"))]
 
     if not any(p.strip() for p in pages):
         raise EmptyDocumentError(

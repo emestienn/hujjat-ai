@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     def db_path(self) -> Path:
         return self.data_dir / "hujjat.db"
 
+    @property
+    def files_dir(self) -> Path:
+        """Where original .docx files are kept, so an AI edit can be patched in place
+        (preserving fonts/bullets/layout) instead of only rewriting the search index."""
+        return self.data_dir / "files"
+
 
 @lru_cache
 def get_settings() -> Settings:

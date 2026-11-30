@@ -27,8 +27,8 @@ export function EmptyState({ hasDocuments, onAsk, onLoadSample, loadingSample }:
         Ask your documents <span className="brand-text">anything</span>
       </h1>
       <p className="mt-3 max-w-md text-[15px] text-zinc-400">
-        Upload PDFs, contracts, handbooks or lecture notes. Hujjat AI answers using only what's inside, and shows you
-        the exact page.
+        Upload PDFs, contracts, handbooks, lecture notes, or just a photo of a page. Hujjat AI reads it with OCR and
+        answers using only what's inside, with the exact page cited.
       </p>
 
       {hasDocuments ? (

@@ -37,10 +37,11 @@ def make_store(tmp_path, embedder=None):
         (3, "Stipendiya oyiga 1 200 000 so‘m miqdorida beriladi."),
     ]
     embs = embedder.embed_documents([c for _, c in chunks]) if embedder else None
-    doc_a = store.add_document("a.pdf", 3, 100, chunks, embs)
+    pages_a = [c for _, c in chunks]  # one chunk per page in this fixture, so this lines up 1:1
+    doc_a = store.add_document("a.pdf", pages_a, 100, chunks, embs)
     doc_b = store.add_document(
         "b.txt",
-        1,
+        ["Unrelated text about weather in Tashkent."],
         10,
         [(1, "Unrelated text about weather in Tashkent.")],
         embedder.embed_documents(["weather"]) if embedder else None,

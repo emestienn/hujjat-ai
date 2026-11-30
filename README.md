@@ -12,7 +12,7 @@
 ![Gemini](https://img.shields.io/badge/Gemini-8E75B2?logo=googlegemini&logoColor=white)
 ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-29%20passing-22c55e)
+![Tests](https://img.shields.io/badge/tests-45%20passing-22c55e)
 
 <img src="docs/chat.png" alt="Hujjat AI chat with cited answers" width="100%" />
 
@@ -27,9 +27,10 @@ language you asked in, and shows **which page** each fact came from, so you can 
 
 ## Features
 
-- **Upload PDF, DOCX, TXT or Markdown**: text is extracted page by page and split into overlapping chunks.
-- **OCR for scanned PDFs**: pages with no embedded text are rasterised and read with Tesseract (English,
-  Russian and Uzbek), so photographed or scanned documents work too.
+- **Upload PDF, DOCX, TXT, Markdown, or a photo** (PNG/JPG/WEBP/BMP/TIFF): text is extracted page by page
+  and split into overlapping chunks.
+- **OCR for scanned PDFs and photos**: pages with no embedded text, and images uploaded directly, are read
+  with Tesseract (English, Russian and Uzbek), so photographed or scanned documents work too.
 - **Hybrid search (RAG)**: BM25 keyword search plus Gemini embeddings, merged with Reciprocal Rank Fusion.
 - **Claude or Gemini answers**, streamed token by token over Server-Sent Events.
 - **Citations you can click**: `[1]` chips open the original passage with your search words highlighted.
@@ -37,11 +38,19 @@ language you asked in, and shows **which page** each fact came from, so you can 
   graphs/charts in answers are rendered, not left as raw text.
 - **Multilingual**: ask in Uzbek, Russian or English. Uzbek apostrophes (oʻ, gʻ) are normalised for search.
 - **Scope control**: tick documents in the sidebar to search only those files.
-- **Conversations survive a refresh**: the current chat is kept in the browser (not sent anywhere else)
-  and restored on reload; "New chat" clears it.
+- **Separate, persistent chats**: every conversation is saved server-side with its own title (auto-named
+  from the first question, renameable), so you can start a new chat per topic and switch between them
+  without losing history — across reloads and devices, not just in the browser.
 - **Export**: download a full conversation, with its citations, as a Markdown file.
+- **AI-assisted editing, with a live diff and a download**: switch the composer to "Edit" mode and
+  describe a change ("raise the salary to 15,000,000 UZS per month"). Hujjat AI finds the right page,
+  streams its rewrite into a right-hand panel that shows the whole document with that page highlighted,
+  then a word-level diff (additions in green, removals struck through) before you apply it — nothing is
+  saved until you click Apply. Once applied, download the result as a `.docx`: for Word documents the
+  original file is patched in place paragraph by paragraph, so fonts, headings and bullets survive;
+  everything else (PDFs, photos, plain text) is rebuilt into a clean, properly formatted `.docx`.
 - **Works without an API key**: demo mode quotes the most relevant sentences, so anyone can try it.
-- **Production-ready basics**: typed REST API with OpenAPI docs, 27 tests, CI, Docker, `.env` config.
+- **Production-ready basics**: typed REST API with OpenAPI docs, 45 tests, CI, Docker, `.env` config.
 
 | Source viewer | Mobile |
 |---|---|
@@ -127,8 +136,17 @@ Open <http://localhost:8000>. The API also serves the built frontend.
 | `GET` | `/api/documents` | List uploaded documents |
 | `POST` | `/api/documents` | Upload a file (multipart `file`) |
 | `DELETE` | `/api/documents/{id}` | Delete a document and its chunks |
-| `POST` | `/api/chat` | Ask a question, get `{answer, sources}` |
-| `POST` | `/api/chat/stream` | Same, streamed as SSE: `sources` → `token`… → `done` |
+| `POST` | `/api/chat` | Ask a question, get `{answer, sources, conversation_id}` |
+| `POST` | `/api/chat/stream` | Same, streamed as SSE: `meta` → `sources` → `token`… → `done` |
+| `GET` | `/api/conversations` | List chats, most recently active first |
+| `POST` | `/api/conversations` | Start a new, empty chat |
+| `GET` | `/api/conversations/{id}` | Get a chat's messages |
+| `PATCH` | `/api/conversations/{id}` | Rename a chat |
+| `DELETE` | `/api/conversations/{id}` | Delete a chat |
+| `POST` | `/api/edit/stream` | Find the relevant page and stream the AI's rewrite of it, as SSE |
+| `POST` | `/api/edit/apply` | Persist an edited page and re-index it |
+| `GET` | `/api/documents/{id}/pages` | Full text of a document, page by page |
+| `GET` | `/api/documents/{id}/export` | Download the document's current content as `.docx` |
 
 ```bash
 curl -F "file=@samples/student-handbook.pdf" localhost:8000/api/documents
@@ -142,13 +160,14 @@ curl -X POST localhost:8000/api/chat -H "Content-Type: application/json" \
 backend/
   app/
     main.py          FastAPI app, routes, serves the built frontend
-    ingest.py        PDF/DOCX/TXT parsing and page-aware chunking
+    ingest.py        PDF/DOCX/TXT/image parsing and page-aware chunking
     retrieval.py     BM25 + embeddings + Reciprocal Rank Fusion
     embeddings.py    Gemini embeddings (optional)
     llm.py           Claude, Gemini and demo providers, prompt, citations
-    db.py            SQLite store for documents, chunks and vectors
-    routes/          /api/documents and /api/chat endpoints
-  tests/             27 pytest tests (no network needed)
+    db.py            SQLite store for documents, pages, search chunks, conversations and messages
+    export.py        Builds/patches the downloadable .docx for a document's current content
+    routes/          /api/documents, /api/chat, /api/conversations and /api/edit endpoints
+  tests/             45 pytest tests (no network needed)
 frontend/
   src/               React + TypeScript + Tailwind CSS UI
 samples/             Fictional bilingual student handbook used for the demo

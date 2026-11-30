@@ -74,10 +74,31 @@ def build_user_message(question: str, sources: list[Source]) -> str:
     return f"Sources:\n\n{build_context(sources)}\n\nQuestion: {question}"
 
 
+EDIT_SYSTEM_PROMPT = """You are Hujjat AI, editing one passage from the user's document.
+
+Rules:
+1. Apply exactly the requested change to the passage below. Nothing else.
+2. Preserve everything else exactly as-is: wording, order, formatting, line breaks.
+3. Keep writing in the same language as the original passage.
+4. Output ONLY the full revised passage. No preamble, no explanation, no markdown fences,
+   no quotes around it.
+"""
+
+
+def build_edit_message(instruction: str, original_text: str) -> str:
+    return (
+        f"Passage:\n\n{original_text}\n\n"
+        f"Instruction: {instruction}\n\n"
+        "Rewrite the passage with that change applied, and output only the revised passage."
+    )
+
+
 class Provider(Protocol):
     name: str
 
     def stream(self, question: str, sources: list[Source], history: list[ChatTurn]) -> Iterator[str]: ...
+
+    def edit(self, instruction: str, original_text: str) -> Iterator[str]: ...
 
 
 class ClaudeProvider:
@@ -94,6 +115,16 @@ class ClaudeProvider:
         messages.append({"role": "user", "content": build_user_message(question, sources)})
         with self.client.messages.stream(
             model=self.model, max_tokens=1024, system=SYSTEM_PROMPT, messages=messages
+        ) as stream:
+            yield from stream.text_stream
+
+    def edit(self, instruction, original_text):
+        # A whole page, not a short chunk, so give the rewrite more room than a chat answer needs.
+        with self.client.messages.stream(
+            model=self.model,
+            max_tokens=4096,
+            system=EDIT_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": build_edit_message(instruction, original_text)}],
         ) as stream:
             yield from stream.text_stream
 
@@ -123,6 +154,18 @@ class GeminiProvider:
             model=self.model,
             contents=contents,
             config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, max_output_tokens=1024),
+        ):
+            if chunk.text:
+                yield chunk.text
+
+    def edit(self, instruction, original_text):
+        from google.genai import types
+
+        contents = [types.Content(role="user", parts=[types.Part(text=build_edit_message(instruction, original_text))])]
+        for chunk in self.client.models.generate_content_stream(
+            model=self.model,
+            contents=contents,
+            config=types.GenerateContentConfig(system_instruction=EDIT_SYSTEM_PROMPT, max_output_tokens=4096),
         ):
             if chunk.text:
                 yield chunk.text
@@ -184,6 +227,14 @@ class DemoProvider:
             seen.add(sentence)
             # Stream word by word so the demo feels like a real model.
             yield from re.findall(r"\S+\s*", f"- {sentence} [{idx}]\n")
+
+    def edit(self, instruction, original_text):
+        # No model to actually rewrite the passage: append the instruction as a new sentence,
+        # streamed word by word, so the feature is demonstrable without an API key.
+        revised = original_text.rstrip() + " " + instruction.strip()
+        if not revised.endswith((".", "!", "?")):
+            revised += "."
+        yield from re.findall(r"\S+\s*", revised)
 
 
 def get_provider(settings: Settings) -> Provider:

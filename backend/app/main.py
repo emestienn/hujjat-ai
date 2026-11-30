@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, get_settings
 from .deps import get_services
-from .routes import chat, documents
+from .routes import chat, conversations, documents, edit
 from .schemas import HealthOut
 from .services import Services
 
@@ -48,6 +48,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(documents.router)
     app.include_router(chat.router)
+    app.include_router(conversations.router)
+    app.include_router(edit.router)
 
     @app.get("/api/health", response_model=HealthOut, tags=["system"])
     def health(svc: Services = Depends(get_services)):

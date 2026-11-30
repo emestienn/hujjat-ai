@@ -2,6 +2,7 @@ import io
 
 import pytest
 from docx import Document
+from PIL import Image, ImageDraw, ImageFont
 
 from app.ingest import EmptyDocumentError, UnsupportedFileError, chunk_pages, parse_file
 
@@ -36,7 +37,24 @@ def test_parse_txt_and_cleanup():
 
 def test_unsupported_extension():
     with pytest.raises(UnsupportedFileError):
-        parse_file("image.png", b"\x89PNG")
+        parse_file("archive.zip", b"PK\x03\x04")
+
+
+def test_image_with_bad_data_is_rejected():
+    with pytest.raises(UnsupportedFileError):
+        parse_file("photo.png", b"\x89PNG not actually an image")
+
+
+def test_parse_image_runs_ocr():
+    image = Image.new("RGB", (700, 160), "white")
+    draw = ImageDraw.Draw(image)
+    draw.text((20, 55), "Photo of a receipt, no digital text layer.", fill="black", font=ImageFont.load_default(size=28))
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+
+    parsed = parse_file("receipt.png", buf.getvalue())
+    assert len(parsed.pages) == 1
+    assert "receipt" in parsed.pages[0].lower()
 
 
 def test_empty_document():

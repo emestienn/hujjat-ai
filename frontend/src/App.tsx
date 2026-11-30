@@ -1,7 +1,16 @@
 import { Download, Menu, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, streamChat, type DocumentInfo, type Health, type Source } from './api'
-import { Composer } from './components/Composer'
+import {
+  api,
+  streamChat,
+  streamEdit,
+  type ConversationInfo,
+  type DocumentInfo,
+  type Health,
+  type Source,
+} from './api'
+import { Composer, type ComposerMode } from './components/Composer'
+import { EditPanel, type EditState } from './components/EditPanel'
 import { EmptyState } from './components/EmptyState'
 import { Logo } from './components/Logo'
 import { Message, type ChatMessage } from './components/Message'
@@ -9,16 +18,6 @@ import { Sidebar } from './components/Sidebar'
 import { SourcePanel } from './components/SourcePanel'
 
 const uid = () => Math.random().toString(36).slice(2)
-const CHAT_STORAGE_KEY = 'hujjat-ai:chat'
-
-function loadStoredMessages(): ChatMessage[] {
-  try {
-    const raw = localStorage.getItem(CHAT_STORAGE_KEY)
-    return raw ? (JSON.parse(raw) as ChatMessage[]) : []
-  } catch {
-    return []
-  }
-}
 
 function downloadConversation(messages: ChatMessage[]) {
   const lines = [`# Hujjat AI conversation`, `_Exported ${new Date().toLocaleString()}_`, '']
@@ -46,12 +45,19 @@ export default function App() {
   const [documents, setDocuments] = useState<DocumentInfo[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [uploading, setUploading] = useState<string[]>([])
-  const [messages, setMessages] = useState<ChatMessage[]>(loadStoredMessages)
+  const [conversations, setConversations] = useState<ConversationInfo[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
   const [busy, setBusy] = useState(false)
   const [openSource, setOpenSource] = useState<{ source: Source; query: string } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [mode, setMode] = useState<ComposerMode>('ask')
+  const [editState, setEditState] = useState<EditState | null>(null)
+  const [editBusy, setEditBusy] = useState(false)
+  const [applyingEdit, setApplyingEdit] = useState(false)
   const abort = useRef<AbortController | null>(null)
+  const editAbort = useRef<AbortController | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
 
   const notify = (msg: string) => {
@@ -59,15 +65,23 @@ export default function App() {
     setTimeout(() => setToast(null), 4000)
   }
 
+  const refreshConversations = useCallback(async () => {
+    try {
+      setConversations(await api.listConversations())
+    } catch {
+      /* the health check below already reports a dead backend */
+    }
+  }, [])
+
   const refresh = useCallback(async () => {
     try {
-      const [h, docs] = await Promise.all([api.health(), api.listDocuments()])
+      const [h, docs] = await Promise.all([api.health(), api.listDocuments(), refreshConversations()])
       setHealth(h)
       setDocuments(docs)
     } catch {
       notify('Cannot reach the backend. Is the API running on port 8000?')
     }
-  }, [])
+  }, [refreshConversations])
 
   useEffect(() => {
     refresh()
@@ -77,16 +91,98 @@ export default function App() {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages])
 
-  useEffect(() => {
+  const newChat = useCallback(() => {
+    abort.current?.abort()
+    setConversationId(null)
+    setMessages([])
+    setOpenSource(null)
+    setSidebarOpen(false)
+  }, [])
+
+  const selectConversation = async (id: string) => {
+    if (id === conversationId) return
+    abort.current?.abort()
+    setSidebarOpen(false)
     try {
-      // A page reload drops the in-flight stream, so freeze any message still "streaming"
-      // rather than storing a spinner that reload would otherwise leave stuck forever.
-      const toStore = messages.map((m) => (m.streaming ? { ...m, streaming: false } : m))
-      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(toStore))
-    } catch {
-      // Private browsing / full storage: chat just won't survive a refresh.
+      const conv = await api.getConversation(id)
+      setConversationId(conv.id)
+      setMessages(
+        conv.messages.map((m) => ({
+          id: String(m.id),
+          role: m.role,
+          content: m.content,
+          sources: m.sources.length ? m.sources : undefined,
+        })),
+      )
+      setOpenSource(null)
+    } catch (e) {
+      notify((e as Error).message)
     }
-  }, [messages])
+  }
+
+  const renameConversation = async (id: string, title: string) => {
+    try {
+      await api.renameConversation(id, title)
+      refreshConversations()
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const deleteConversation = async (id: string) => {
+    try {
+      await api.deleteConversation(id)
+      if (id === conversationId) newChat()
+      refreshConversations()
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+
+  const requestEdit = async (instruction: string) => {
+    if (editBusy || selected.size !== 1) return
+    const [documentId] = selected
+    setOpenSource(null)
+    setEditState(null)
+    setEditBusy(true)
+    editAbort.current = new AbortController()
+
+    try {
+      await streamEdit(
+        { document_id: documentId, instruction },
+        {
+          onTarget: (target) => setEditState({ target, revisedSoFar: '', streaming: true, applied: false }),
+          onToken: (t) => setEditState((s) => (s ? { ...s, revisedSoFar: s.revisedSoFar + t } : s)),
+          onDone: (text) => setEditState((s) => (s ? { ...s, revisedSoFar: text, streaming: false } : s)),
+          onError: (message) => setEditState((s) => (s ? { ...s, streaming: false, error: message } : s)),
+        },
+        editAbort.current.signal,
+      )
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') notify('Connection lost. Please try again.')
+    } finally {
+      setEditBusy(false)
+    }
+  }
+
+  const applyEdit = async () => {
+    if (!editState) return
+    setApplyingEdit(true)
+    try {
+      await api.applyEdit(editState.target.document_id, editState.target.page, editState.revisedSoFar)
+      setEditState((s) => (s ? { ...s, applied: true } : s))
+      notify('Document updated.')
+    } catch (e) {
+      notify((e as Error).message)
+    } finally {
+      setApplyingEdit(false)
+    }
+  }
+
+  const discardEdit = () => {
+    editAbort.current?.abort()
+    setEditState(null)
+  }
 
   const upload = async (files: File[]) => {
     setUploading((u) => [...u, ...files.map((f) => f.name)])
@@ -155,11 +251,15 @@ export default function App() {
 
     try {
       await streamChat(
-        { question, document_ids: selected.size ? [...selected] : null, history },
+        { question, document_ids: selected.size ? [...selected] : null, history, conversation_id: conversationId },
         {
+          onMeta: (id) => setConversationId((cur) => cur ?? id),
           onSources: (sources) => patchLast((m) => ({ ...m, sources })),
           onToken: (t) => patchLast((m) => ({ ...m, content: m.content + t })),
-          onDone: () => patchLast((m) => ({ ...m, streaming: false })),
+          onDone: () => {
+            patchLast((m) => ({ ...m, streaming: false }))
+            refreshConversations()
+          },
           onError: (error) => patchLast((m) => ({ ...m, streaming: false, error })),
         },
         abort.current.signal,
@@ -183,6 +283,8 @@ export default function App() {
     ? `${selected.size} selected ${selected.size === 1 ? 'document' : 'documents'}`
     : `all documents (${documents.length})`
 
+  const editTargetDoc = selected.size === 1 ? documents.find((d) => selected.has(d.id)) : undefined
+
   const sidebar = (onClose?: () => void) => (
     <Sidebar
       health={health}
@@ -192,6 +294,12 @@ export default function App() {
       onToggle={toggle}
       onUpload={upload}
       onDelete={remove}
+      conversations={conversations}
+      activeConversationId={conversationId}
+      onNewChat={newChat}
+      onSelectConversation={selectConversation}
+      onRenameConversation={renameConversation}
+      onDeleteConversation={deleteConversation}
       onClose={onClose}
     />
   )
@@ -233,11 +341,7 @@ export default function App() {
                 <span className="hidden sm:inline">Export</span>
               </button>
               <button
-                onClick={() => {
-                  abort.current?.abort()
-                  setMessages([])
-                  setOpenSource(null)
-                }}
+                onClick={newChat}
                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm text-zinc-400 transition hover:bg-white/5 hover:text-zinc-200"
               >
                 <RotateCcw className="size-4" />
@@ -258,7 +362,14 @@ export default function App() {
           <div className="flex-1 overflow-y-auto">
             <div className="mx-auto max-w-3xl space-y-8 px-4 py-8 sm:px-8">
               {messages.map((m) => (
-                <Message key={m.id} message={m} onOpenSource={(source) => setOpenSource({ source, query: lastQuestion })} />
+                <Message
+                  key={m.id}
+                  message={m}
+                  onOpenSource={(source) => {
+                    setEditState(null)
+                    setOpenSource({ source, query: lastQuestion })
+                  }}
+                />
               ))}
               <div ref={bottom} />
             </div>
@@ -267,18 +378,25 @@ export default function App() {
 
         <Composer
           disabled={documents.length === 0}
-          busy={busy}
-          scopeLabel={scopeLabel}
-          onSend={ask}
-          onStop={() => abort.current?.abort()}
+          busy={mode === 'ask' ? busy : editBusy}
+          scopeLabel={mode === 'edit' ? (editTargetDoc?.filename ?? '') : scopeLabel}
+          mode={mode}
+          onModeChange={setMode}
+          editReady={!!editTargetDoc}
+          onSend={mode === 'ask' ? ask : requestEdit}
+          onStop={() => (mode === 'ask' ? abort.current?.abort() : editAbort.current?.abort())}
         />
       </main>
 
-      <SourcePanel
-        source={openSource?.source ?? null}
-        query={openSource?.query ?? ''}
-        onClose={() => setOpenSource(null)}
-      />
+      {editState ? (
+        <EditPanel edit={editState} applying={applyingEdit} onApply={applyEdit} onDiscard={discardEdit} />
+      ) : (
+        <SourcePanel
+          source={openSource?.source ?? null}
+          query={openSource?.query ?? ''}
+          onClose={() => setOpenSource(null)}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 animate-fade-up rounded-xl bg-ink-700 px-4 py-3 text-sm text-zinc-100 shadow-2xl ring-1 ring-white/10">

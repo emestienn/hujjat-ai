@@ -84,7 +84,51 @@ def test_stream_sends_sources_tokens_done(client, uploaded):
         events.append((lines["event"], json.loads(lines["data"])))
 
     names = [e for e, _ in events]
-    assert names[0] == "sources" and names[-1] == "done"
+    assert names[0] == "meta" and names[1] == "sources" and names[-1] == "done"
     assert names.count("token") > 3
     answer = "".join(d for e, d in events if e == "token")
     assert "15 September" in answer
+
+
+def test_chat_creates_and_fills_a_conversation(client, uploaded):
+    body = client.post(
+        "/api/chat", json={"question": "What is the retake fee for a failed exam?"}
+    ).json()
+    conv_id = body["conversation_id"]
+    assert conv_id
+
+    conv = client.get(f"/api/conversations/{conv_id}").json()
+    assert conv["title"] == "What is the retake fee for a failed exam?"
+    assert [m["role"] for m in conv["messages"]] == ["user", "assistant"]
+    assert conv["messages"][1]["sources"][0]["page"] == 2
+
+    # a second question in the same conversation appends, it doesn't start a new one
+    client.post(
+        "/api/chat", json={"question": "And the library hours?", "conversation_id": conv_id}
+    )
+    conv = client.get(f"/api/conversations/{conv_id}").json()
+    assert len(conv["messages"]) == 4
+    assert conv["message_count"] == 4
+
+
+def test_chat_rejects_unknown_conversation(client, uploaded):
+    r = client.post(
+        "/api/chat", json={"question": "Hi", "conversation_id": "does-not-exist"}
+    )
+    assert r.status_code == 404
+
+
+def test_conversations_list_rename_delete(client):
+    created = client.post("/api/conversations", json={}).json()
+    assert created["title"] == "New chat"
+    assert created["message_count"] == 0
+
+    listed = client.get("/api/conversations").json()
+    assert [c["id"] for c in listed] == [created["id"]]
+
+    renamed = client.patch(f"/api/conversations/{created['id']}", json={"title": "Scholarship rules"})
+    assert renamed.json()["title"] == "Scholarship rules"
+
+    assert client.delete(f"/api/conversations/{created['id']}").status_code == 204
+    assert client.get("/api/conversations").json() == []
+    assert client.get(f"/api/conversations/{created['id']}").status_code == 404
